@@ -46,8 +46,6 @@
   const saveSlotNameInput = $("saveSlotNameInput");
   const addSaveSlotBtn = $("addSaveSlotBtn");
   const renameSaveSlotBtn = $("renameSaveSlotBtn");
-  const saveBtn = $("saveBtn");
-  const loadBtn = $("loadBtn");
   const deleteSaveBtn = $("deleteSaveBtn");
   const saveStatus = $("saveStatus");
 
@@ -279,16 +277,55 @@
   function updateSaveSlotButtons() {
     const slots = readSaveSlots();
     const slot = currentSlot(slots);
-    const hasCourseData = state.sections.length > 0;
     const hasSlot = Boolean(slot);
 
     saveSlotSelect.disabled = !slots.length;
     saveSlotNameInput.disabled = !hasSlot;
     renameSaveSlotBtn.disabled = !hasSlot;
-    saveBtn.disabled = !hasSlot || !hasCourseData;
-    loadBtn.disabled = !hasSlot || !hasCourseData;
     deleteSaveBtn.disabled = !hasSlot;
     addSaveSlotBtn.disabled = false;
+  }
+
+  function loadSlotIntoSchedule(slot, showStatus = true) {
+    if (!slot || !state.sections.length) return;
+
+    normalizeExclusiveSelection(slot.selected);
+    renderAll();
+
+    if (showStatus) {
+      setSaveStatus(`Loaded ${slot.name}`);
+    }
+  }
+
+  function ensureActiveSlotForAutosave() {
+    let slots = readSaveSlots();
+    let slot = currentSlot(slots);
+
+    if (slot) return {slots, slot};
+
+    slot = {
+      id:makeSlotId(),
+      name:`Schedule ${slots.length + 1}`,
+      selected:[],
+      savedAt:""
+    };
+
+    slots.push(slot);
+    writeSaveSlots(slots);
+    refreshSaveSlotUI(slot.id);
+
+    return {slots, slot};
+  }
+
+  function autosaveCurrentSelection() {
+    const {slots, slot} = ensureActiveSlotForAutosave();
+
+    slot.selected = [...state.selected];
+    slot.savedAt = new Date().toISOString();
+
+    writeSaveSlots(slots);
+    refreshSaveSlotUI(slot.id);
+    setSaveStatus("Autosaved");
   }
 
   saveSlotSelect.addEventListener("change", event => {
@@ -297,6 +334,10 @@
     const slot = currentSlot();
     saveSlotNameInput.value = slot?.name || "";
     updateSaveSlotButtons();
+
+    if (slot) {
+      loadSlotIntoSchedule(slot);
+    }
   });
 
   addSaveSlotBtn.addEventListener("click", event => {
@@ -319,6 +360,12 @@
     slots.push(slot);
     writeSaveSlots(slots);
     refreshSaveSlotUI(slot.id);
+
+    if (state.sections.length) {
+      state.selected.clear();
+      renderAll();
+    }
+
     saveSlotNameInput.focus();
     saveSlotNameInput.select();
     setSaveStatus("Slot created");
@@ -340,34 +387,7 @@
     setSaveStatus("Renamed");
   });
 
-  saveBtn.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
 
-    const slots = readSaveSlots();
-    const slot = currentSlot(slots);
-    if (!slot) return;
-
-    slot.name = sanitizeSlotName(saveSlotNameInput.value, slot.name);
-    slot.selected = [...state.selected];
-    slot.savedAt = new Date().toISOString();
-
-    writeSaveSlots(slots);
-    refreshSaveSlotUI(slot.id);
-    setSaveStatus("Saved");
-  });
-
-  loadBtn.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    const slot = currentSlot();
-    if (!slot) return;
-
-    normalizeExclusiveSelection(slot.selected);
-    renderAll();
-    setSaveStatus("Loaded");
-  });
 
   deleteSaveBtn.addEventListener("click", event => {
     // Explicitly block every default browser action.
@@ -394,6 +414,16 @@
       null;
 
     refreshSaveSlotUI(nextSlot?.id || "");
+
+    if (state.sections.length) {
+      if (nextSlot) {
+        loadSlotIntoSchedule(nextSlot, false);
+      } else {
+        state.selected.clear();
+        renderAll();
+      }
+    }
+
     setSaveStatus(`Deleted ${deletedName}`);
 
     return false;
@@ -435,6 +465,12 @@
       selectedSummaryWrap.style.display = "";
       populateFilters();
       refreshSaveSlotUI();
+
+      const activeSlot = currentSlot();
+      if (activeSlot) {
+        normalizeExclusiveSelection(activeSlot.selected);
+      }
+
       renderAll();
 
       csvSourceLabel.textContent = sourceLabel;
@@ -926,6 +962,7 @@
     if (!course) return;
 
     course.sections.forEach(section => state.selected.delete(section.key));
+    autosaveCurrentSelection();
     renderAll();
   }
 
@@ -1261,6 +1298,7 @@
           state.selected.delete(key);
         }
 
+        autosaveCurrentSelection();
         renderAll();
       });
     });
