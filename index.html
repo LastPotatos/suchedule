@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
 <meta http-equiv="Pragma" content="no-cache" />
 <meta http-equiv="Expires" content="0" />
-<meta name="suchedule-version" content="2026.08.10.4" />
+<meta name="suchedule-version" content="2026.08.10.5" />
 <title>SU Course Schedule Builder</title>
 <link rel="stylesheet" href="styles.css?v=20260810-4" />
 </head>
@@ -93,6 +93,7 @@
       Reload once to switch to the newest files.
     </p>
     <div class="update-dialog-actions">
+      <button class="btn" id="updateLaterBtn" type="button">Later</button>
       <button class="btn primary" id="updateNowBtn" type="button">Update now</button>
     </div>
   </div>
@@ -103,7 +104,9 @@
 (() => {
   "use strict";
 
-  const PAGE_VERSION = "2026.08.10.4";
+  const PAGE_VERSION = "2026.08.10.5";
+  const UPDATE_ATTEMPT_KEY = "sucheduleUpdateAttemptedVersion";
+  const UPDATE_LATER_KEY = "sucheduleUpdateLaterVersion";
 
   async function clearOldAppCaches() {
     try {
@@ -126,6 +129,11 @@
   }
 
   async function forceNewestVersion(latestVersion) {
+    // Remember this update attempt so a deliberately mismatched test version
+    // cannot trap the user in an endless popup/reload loop.
+    sessionStorage.setItem(UPDATE_ATTEMPT_KEY, latestVersion);
+    sessionStorage.removeItem(UPDATE_LATER_KEY);
+
     await clearOldAppCaches();
 
     const url = new URL(window.location.href);
@@ -147,14 +155,35 @@
       const data = await response.json();
       const latestVersion = String(data.version || "").trim();
 
-      if (!latestVersion || latestVersion === PAGE_VERSION) return;
+      if (!latestVersion || latestVersion === PAGE_VERSION) {
+        sessionStorage.removeItem(UPDATE_ATTEMPT_KEY);
+        sessionStorage.removeItem(UPDATE_LATER_KEY);
+        return;
+      }
+
+      // Do not repeatedly show the same version after the user already
+      // clicked Update Now during this browser session.
+      if (sessionStorage.getItem(UPDATE_ATTEMPT_KEY) === latestVersion) {
+        return;
+      }
+
+      // "Later" suppresses only this exact version for this tab/session.
+      if (sessionStorage.getItem(UPDATE_LATER_KEY) === latestVersion) {
+        return;
+      }
 
       const dialog = document.getElementById("updateDialog");
       const updateButton = document.getElementById("updateNowBtn");
+      const laterButton = document.getElementById("updateLaterBtn");
 
-      if (!dialog || !updateButton) return;
+      if (!dialog || !updateButton || !laterButton) return;
 
       updateButton.onclick = () => forceNewestVersion(latestVersion);
+
+      laterButton.onclick = () => {
+        sessionStorage.setItem(UPDATE_LATER_KEY, latestVersion);
+        dialog.close();
+      };
 
       if (typeof dialog.showModal === "function") {
         dialog.showModal();
@@ -162,7 +191,12 @@
         const shouldUpdate = confirm(
           "A newer version is available. Reload now?"
         );
-        if (shouldUpdate) forceNewestVersion(latestVersion);
+
+        if (shouldUpdate) {
+          forceNewestVersion(latestVersion);
+        } else {
+          sessionStorage.setItem(UPDATE_LATER_KEY, latestVersion);
+        }
       }
     } catch (error) {
       console.warn("Version check failed.", error);
