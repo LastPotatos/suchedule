@@ -110,6 +110,13 @@ main{
   background:rgba(255,255,255,.1);
   color:white;
 }
+.rename-slot-input {
+  width: 180px;
+}
+
+.rename-slot-input[hidden] {
+  display: none !important;
+}
 .save-name-input::placeholder{color:#cbd5e1}
 .save-status{
   color:#cbd5e1;

@@ -43,7 +43,7 @@
   const selectedSummaryLabel = $("selectedSummaryLabel");
   const selectedSummaryList = $("selectedSummaryList");
   const saveSlotSelect = $("saveSlotSelect");
-  const saveSlotNameInput = $("saveSlotNameInput");
+  const renameSlotInput = $("renameSlotInput");
   const addSaveSlotBtn = $("addSaveSlotBtn");
   const renameSaveSlotBtn = $("renameSaveSlotBtn");
   const deleteSaveBtn = $("deleteSaveBtn");
@@ -250,13 +250,18 @@
     const slots = readSaveSlots();
 
     if (!slots.length) {
-      saveSlotSelect.innerHTML = `<option value="">No save slots</option>`;
-      saveSlotSelect.value = "";
-      saveSlotNameInput.value = "";
-      saveSlotNameInput.disabled = true;
-      updateSaveSlotButtons();
-      return;
-    }
+    saveSlotSelect.innerHTML =
+      `<option value="">No save slots</option>`;
+
+    saveSlotSelect.value = "";
+
+    renameSlotInput.value = "";
+    renameSlotInput.hidden = true;
+    renameSlotInput.disabled = true;
+
+    updateSaveSlotButtons();
+    return;
+  }
 
     saveSlotSelect.innerHTML = slots.map(slot => {
       const status = savedSelectionCreditText(slot.selected);
@@ -268,24 +273,13 @@
     saveSlotSelect.value = requestedExists ? preferredId : slots[0].id;
 
     const selected = currentSlot(slots);
-    saveSlotNameInput.disabled = false;
-    saveSlotNameInput.value = selected?.name || "";
+
+    renameSlotInput.hidden = true;
+    renameSlotInput.disabled = false;
+    renameSlotInput.value = selected?.name || "";
 
     updateSaveSlotButtons();
   }
-
-  function updateSaveSlotButtons() {
-    const slots = readSaveSlots();
-    const slot = currentSlot(slots);
-    const hasSlot = Boolean(slot);
-
-    saveSlotSelect.disabled = !slots.length;
-    saveSlotNameInput.disabled = !hasSlot;
-    renameSaveSlotBtn.disabled = !hasSlot;
-    deleteSaveBtn.disabled = !hasSlot;
-    addSaveSlotBtn.disabled = false;
-  }
-
   function loadSlotIntoSchedule(slot, showStatus = true) {
     if (!slot || !state.sections.length) return;
 
@@ -296,6 +290,18 @@
       setSaveStatus(`Loaded ${slot.name}`);
     }
   }
+  function updateSaveSlotButtons() {
+  const slots = readSaveSlots();
+  const slot = currentSlot(slots);
+  const hasSlot = Boolean(slot);
+
+  saveSlotSelect.disabled = !slots.length;
+  renameSlotInput.disabled = !hasSlot;
+  renameSaveSlotBtn.disabled = !hasSlot;
+  deleteSaveBtn.disabled = !hasSlot;
+
+  addSaveSlotBtn.disabled = false;
+}
 
   function ensureActiveSlotForAutosave() {
     let slots = readSaveSlots();
@@ -328,11 +334,14 @@
     setSaveStatus("Autosaved");
   }
 
-  saveSlotSelect.addEventListener("change", event => {
+saveSlotSelect.addEventListener("change", event => {
     event.preventDefault();
 
     const slot = currentSlot();
-    saveSlotNameInput.value = slot?.name || "";
+
+    renameSlotInput.hidden = true;
+    renameSlotInput.value = slot?.name || "";
+
     updateSaveSlotButtons();
 
     if (slot) {
@@ -341,53 +350,45 @@
   });
 
   addSaveSlotBtn.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
+  event.preventDefault();
+  event.stopPropagation();
 
-    const slots = readSaveSlots();
-    const name = sanitizeSlotName(
-      saveSlotNameInput.value,
-      `Schedule ${slots.length + 1}`
-    );
+  const slots = readSaveSlots();
 
-    const slot = {
-      id:makeSlotId(),
-      name,
-      selected:[],
-      savedAt:""
-    };
+  const defaultName =
+    `Schedule ${slots.length + 1}`;
 
-    slots.push(slot);
-    writeSaveSlots(slots);
-    refreshSaveSlotUI(slot.id);
+  const entered = prompt(
+    "Name the new schedule:",
+    defaultName
+  );
 
-    if (state.sections.length) {
-      state.selected.clear();
-      renderAll();
-    }
+  if (entered === null) return;
 
-    saveSlotNameInput.focus();
-    saveSlotNameInput.select();
-    setSaveStatus("Slot created");
-  });
+  const name = sanitizeSlotName(
+    entered,
+    defaultName
+  );
 
-  renameSaveSlotBtn.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
+  const slot = {
+    id: makeSlotId(),
+    name,
+    selected: [],
+    savedAt: ""
+  };
 
-    const slots = readSaveSlots();
-    const slot = currentSlot(slots);
-    if (!slot) return;
+  slots.push(slot);
+  writeSaveSlots(slots);
 
-    const name = sanitizeSlotName(saveSlotNameInput.value, slot.name);
-    slot.name = name;
+  refreshSaveSlotUI(slot.id);
 
-    writeSaveSlots(slots);
-    refreshSaveSlotUI(slot.id);
-    setSaveStatus("Renamed");
-  });
+  if (state.sections.length) {
+    state.selected.clear();
+    renderAll();
+  }
 
-
+  setSaveStatus("Slot created");
+});
 
   deleteSaveBtn.addEventListener("click", event => {
     // Explicitly block every default browser action.
@@ -427,18 +428,6 @@
     setSaveStatus(`Deleted ${deletedName}`);
 
     return false;
-  });
-
-  // Pressing Enter in the name field renames the current slot.
-  saveSlotNameInput.addEventListener("keydown", event => {
-    if (event.key !== "Enter") return;
-
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (!renameSaveSlotBtn.disabled) {
-      renameSaveSlotBtn.click();
-    }
   });
 
   migrateOldSaveDataOnce();
@@ -1706,5 +1695,73 @@
       "'":"&#39;"
     })[character]);
   }
+  function commitInlineRename() {
+  const slots = readSaveSlots();
+  const slot = currentSlot(slots);
+
+  if (!slot) {
+    renameSlotInput.hidden = true;
+    return;
+  }
+
+  const newName = sanitizeSlotName(
+    renameSlotInput.value,
+    slot.name
+  );
+
+  slot.name = newName;
+
+  writeSaveSlots(slots);
+
+  refreshSaveSlotUI(slot.id);
+
+  setSaveStatus("Renamed");
+}
+renameSaveSlotBtn.addEventListener(
+  "click",
+  event => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    const slot = currentSlot();
+
+    if (!slot) return;
+
+    renameSlotInput.value = slot.name;
+    renameSlotInput.hidden = false;
+    renameSlotInput.disabled = false;
+
+    renameSlotInput.focus();
+    renameSlotInput.select();
+  }
+);
+renameSlotInput.addEventListener(
+  "keydown",
+  event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+
+      commitInlineRename();
+
+      return;
+    }
+
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+
+      renameSlotInput.hidden = true;
+    }
+  }
+);
+renameSlotInput.addEventListener(
+  "blur",
+  () => {
+    if (!renameSlotInput.hidden) {
+      commitInlineRename();
+    }
+  }
+);
   loadCSVFromGitHub();
 })();
