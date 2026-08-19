@@ -1,24 +1,26 @@
 (() => {
   "use strict";
 
-  const CSV_URL = "./sabanci_courses.csv";
+  const CSV_URL = "./scrapeResults/courses.csv";
   const SAVE_SLOTS_KEY = "suScheduleNamedSlotsV2";
   const PREVIOUS_SAVE_SLOTS_KEY = "suScheduleSaveSlotsV1";
   const LEGACY_SAVE_KEY = "suScheduleSelectionV2";
   const START_MIN = 8 * 60 + 40;
-  const END_MIN = 19 * 60 + 30;
+  const END_MIN = 21 * 60 + 30;
   const SLOT_HEIGHT = 64;
   const DAYS = [
-    {name:"Monday", code:"M"},
-    {name:"Tuesday", code:"T"},
-    {name:"Wednesday", code:"W"},
-    {name:"Thursday", code:"R"},
-    {name:"Friday", code:"F"}
+    { name: "Monday", code: "M" },
+    { name: "Tuesday", code: "T" },
+    { name: "Wednesday", code: "W" },
+    { name: "Thursday", code: "R" },
+    { name: "Friday", code: "F" }
   ];
 
   const state = {
+    term: null,
     sections: [],
     courses: [],
+    completedCourses: new Set(),
     selected: new Set(),
     filteredCourses: [],
     expandedCourses: new Set()
@@ -32,6 +34,9 @@
   const csvSourceLabel = $("csvSourceLabel");
   const controls = $("controls");
   const courseList = $("courseList");
+  const signinbutton = $("signinbutton");
+  const usermenubutton = $("usermenubutton");
+  const settingsbutton = $("settingsbutton");
   const scheduleWrap = $("scheduleWrap");
   const searchFieldFilter = $("searchFieldFilter");
   const creditFilter = $("creditFilter");
@@ -48,18 +53,27 @@
   const renameSaveSlotBtn = $("renameSaveSlotBtn");
   const deleteSaveBtn = $("deleteSaveBtn");
   const saveStatus = $("saveStatus");
+  let registeredSchedule = [];
+  let pendingBannerUrl = "";
+  const registeredMajors = {
+    level: null,
+    major: null,
+    double: null,
+    minors: [],
+    admits: {}
+  };
 
   dropZone.addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", event => loadFile(event.target.files[0]));
 
-  ["dragenter","dragover"].forEach(type => {
+  ["dragenter", "dragover"].forEach(type => {
     dropZone.addEventListener(type, event => {
       event.preventDefault();
       dropZone.classList.add("drag");
     });
   });
 
-  ["dragleave","drop"].forEach(type => {
+  ["dragleave", "drop"].forEach(type => {
     dropZone.addEventListener(type, event => {
       event.preventDefault();
       dropZone.classList.remove("drag");
@@ -72,8 +86,8 @@
   search.addEventListener("input", renderCourseList);
   searchFieldFilter.addEventListener("change", () => {
     const placeholders = {
-      coursecode:"Search course code, e.g. CS 204...",
-      instructor:"Search instructor name..."
+      coursecode: "Search course code, e.g. CS 204...",
+      instructor: "Search instructor name..."
     };
 
     search.placeholder =
@@ -82,6 +96,572 @@
   });
   creditFilter.addEventListener("change", renderCourseList);
   fitFilter.addEventListener("change", renderCourseList);
+
+  signinbutton.addEventListener("click", () => {
+    window.suDesktop.requestSignIn();
+  });
+
+  const majorRequirements = {};
+
+  function parseMajor(csvRows, admit) {
+    // get the last key of the object here
+
+    const result = {};
+    const requirements = {};
+    csvRows.forEach(row => {
+      const firstCol = row[Object.keys(row)[Object.keys(row).length - 1]];
+      delete row[Object.keys(row)[Object.keys(row).length - 1]];
+      if (row[admit] === undefined) return;
+      else row = row[admit];
+      if (firstCol.includes(":")) {
+        if (row === "") return;
+        else row = parseInt(row);
+        requirements[firstCol.split(":")[1].trim()] = row;
+      }
+      else result[firstCol] = row;
+
+    });
+    return { result, requirements };
+  }
+
+  async function loadMajorData() {
+    Object.keys(majorRequirements).forEach(key => delete majorRequirements[key]);
+    const majorDataText = await (async () => {
+      if (window.suDesktop) return await window.suDesktop.getMajor(registeredMajors.level, registeredMajors.major);
+      else {
+        const filePath = registeredMajors.level === "MN" ? `scrapeResults/Minors/${registeredMajors.major}.csv` : `scrapeResults/${registeredMajors.level}Majors/${registeredMajors.major}.csv`;
+        const raw = await fetch(filePath, { cache: "no-store", method: "GET" });
+        return await raw.text();
+      }
+    })();
+    if (!majorDataText) return null;
+    const primaryAdmit = registeredMajors.admits[registeredMajors.major] || state.term;
+    majorRequirements[registeredMajors.major] = parseMajor(parseCSV(majorDataText), primaryAdmit);
+    if (registeredMajors.double && registeredMajors.double !== "none") {
+      const doubleAdmit = registeredMajors.admits[registeredMajors.double] || state.term;
+      const double = await window.suDesktop.getMajor("DM", registeredMajors.double);
+      majorRequirements[registeredMajors.double] = parseMajor(parseCSV(double), doubleAdmit);
+    }
+    for (const minor of registeredMajors.minors) {
+      const minorAdmit = registeredMajors.admits[minor] || state.term;
+      majorRequirements[minor] = parseMajor(parseCSV(await window.suDesktop.getMajor("MN", minor)), minorAdmit);
+    }
+    console.log("Loaded major data:", majorRequirements);
+  }
+
+  const privacySettings = [
+    {
+      type: "header",
+      head: "Required Access",
+      label: "These settings are required for the app to function properly."
+    },
+    {
+      type: "checkbox",
+      forced: true,
+      id: "Courses",
+      head: "Registered Course Read Access",
+      label: "Permit this app to read your registered courses from Banner.",
+      why: "To show your registered courses on the schedule view and to prevent any duplicate entries during registration.",
+      how: "During registration times, the app goes to the registration form page and reads the registered course numbers from that page. During non-registration times, the app goes to the detailed schedule page and reads the registered course numbers from that page."
+    },
+    {
+      type: "checkbox",
+      forced: true,
+      id: "BaseName",
+      head: "Basic Name Access",
+      label: "Permit this app to read your name from the registration page on Banner.",
+      why: "Just to make sure the app is being used by you and not someone else. This is a security measure to prevent accidental use by someone else.",
+      how: "On registration page and detailed schedule page, Banner shows the user's name on the top right corner of the page. The app effortlessly reads the name from that location. Please note that Banner returns the name with initials for middle names."
+    },
+    {
+      type: "header",
+      head: "Visual Access",
+      label: "These settings are optional and only benefits your user experience. Does not affect the app's core functionality."
+    },
+    {
+      type: "checkbox",
+      default: true,
+      id: "Image",
+      head: "Image Access",
+      label: "Permit this app to access your profile image from Banner.",
+      why: "Just to show your profile image on the top right corner of the window. This is purely cosmetic and does not affect the app's core functionality.",
+      how: "The app goes to the view my photo page under Personal Information section on Banner and gets the image from that page."
+    },
+    {
+      type: "checkbox",
+      default: true,
+      id: "FullName",
+      head: "Full Name Access",
+      label: "Permit this app to access your full name from Banner.\nThis permission is not necessary and this access won't be needed if your full name is only 2 words. This only matters to you if you have multiple words in your name.",
+      why: "Unlike basic name access, this permission is needed to display your full name without abbreviations on the top right corner of the window. This is purely cosmetic and does not affect the app's core functionality.",
+      how: "Banner does not provide your full name on most pages other than some personal information pages. The app goes to Student > Financial Aid > My Award Information > Payment Information page and reads the full name from that page. Yes, it does load your tuition information in order to get your full name. However, the app does not read any tuition information and only reads your full name from that page."
+    },
+    {
+      type: "header",
+      head: "Advanced Access",
+      label: "This app also features quality of life improvements that require additional access to your Banner account. These are optional and you are in control with what you would grant access to."
+    },
+    {
+      type: "checkbox",
+      id: "MajorsMinors",
+      head: "Program Access",
+      label: "Permit this app to access your majors and minors along with admit term from Banner.",
+      why: "To display whether a course you are looking at is required or a certain type of elective for your program. This is purely for giving you more information regarding your progress in your program and does not affect the app's core functionality.",
+      how: "The app goes to Student > Student Records > General Student Information page and reads your majors and minors along with admit term from that page."
+    },
+    {
+      type: "checkbox",
+      id: "FinalGrades",
+      head: "Final Grades Access",
+      label: "Permit this app to access your final grades of all terms from Banner.",
+      why: "To display whether a course you are looking can be registered to or not due to pre-requisites and other requirements.",
+      how: "The app goes to Student > Student Records > Final Grades page and loads the final grades of each term and reads the final grades from that page."
+    },
+    {
+      type: "header",
+      head: "Dangerous Access",
+      label: "These settings are for essential quality of life features that require write access. These settings WILL make changes on your behalf and WILL submit forms on your behalf. Regardless of given access, this app will always request your explicit consent before submitting any forms."
+    },
+    {
+      type: "checkbox",
+      id: "Registration",
+      head: "Registration Editing Access",
+      label: "Permit this app to submit registration changes on your behalf.",
+      why: "To allow you to submit registration forms directly from this app without having to go to Banner and typing all of your course numbers on a form. This is purely for your convenience.",
+      how: "The app creates a registration/add-drop form request that's specifically made for your courses and submits that form on your behalf. The app then reads the response from Banner and shows you the result of your registration request. The form submission will not be made without your explicit consent and you will always be shown the form summary before submission. You can choose how efficient/replicative you want the form submission to be. For that, please refer to Network settings."
+    },
+    {
+      type: "checkbox",
+      id: "DegreeEvaluation",
+      head: "Degree Evaluation Access",
+      label: "Permit this app to submit degree evaluation requests on your behalf.",
+      why: "A combinational alternative to program access and final grades access. For displaying pre-requisites and program requirement information on the course you are looking at. This permission is not necessary if you have already granted program access and final grades access. However, you can achieve a similar result by granting those two permissions instead of this one.",
+      how: "The app checks for previous degree evaluation requests during the last semester and if there are any, it reads the results from those requests. If there are no previous requests, the app can submit a new degree evaluation request on your behalf and reads the results from that request. If an evaluation form submission is required, the app will request your explicit consent and you will always be shown the form summary before submission."
+    },
+  ]
+  const networkSettings = [
+    {
+      type: "header",
+      head: "Banner Contact Settings",
+      label: "These settings are for how the app contacts Banner.",
+    },
+    {
+      type: "checkbox",
+      default: true,
+      id: "AutoSessionRetry",
+      head: "Brute Force Session Allocation",
+      label: "Permit this app to send a login request every 1 second and use the session keys from a successful retry. In basic terms, it repeatedly tries to get to the login screen during \"System is busy or out of registration hours\" moments.",
+    },
+    {
+      type: "checkbox",
+      default: false,
+      id: "RequestDelay",
+      head: "Wait Before Request",
+      label: "Wait for a short time before sending a request to Banner. This is to prevent Banner from thinking that the app is a bot.",
+    },
+    {
+      type: "checkbox",
+      default: false,
+      id: "RequestNavigate",
+      head: "Navigate Before Request",
+      label: "Simulate user navigation before sending the final request to Banner. This is to prevent Banner from thinking that the app is a bot.",
+    },
+    {
+      type: "checkbox",
+      default: true,
+      id: "EfficientForms",
+      head: "Omit Unnecessary Fields in Forms",
+      label: "In registration submission forms, Banner usually fills out unnecessary fields with default values. This setting allows the app to omit those unnecessary fields and only fill out the required fields. This is slightly faster and more efficient. However, turning this off tries to prevent Banner from thinking that the app is a bot by simulating user behavior.",
+    }
+  ]
+
+  $("settings").loadSetting = async (index) => {
+    Array.from($("settings").querySelector(".sidebar").children).forEach(button => {
+      button.classList.remove("active");
+    });
+    $("settings").querySelector(".sidebar").children[index].classList.add("active");
+    $("settings").querySelector(".settings").innerHTML = '';
+    console.log("Loading settings for index:", index);
+    if (index === 0 || index === 1) {
+      (index === 0 ? privacySettings : networkSettings).forEach(setting => {
+        if (setting.type === "header") {
+          const header = document.createElement("div");
+          header.innerHTML = `<h3>${setting.head}</h3><p>${setting.label}</p>`;
+          $("settings").querySelector(".settings").appendChild(header);
+        }
+        else {
+          const switchLabel = document.createElement("label");
+          switchLabel.innerHTML = `
+          <div>
+            <span></span>
+            <span></span>
+            ${setting.why || setting.how ? `<div class="explanationboxes">
+              <div class="explanation">
+                <div>
+                  <span></span>
+                  <span></span>
+                </div>
+                <button class="btn">Learn more</button>
+              </div>
+              <div class="explanation">
+                <div>
+                  <span></span>
+                  <span></span>
+                </div>
+                <button class="btn">Learn more</button>
+              </div>
+            </div>`: ''}
+          </div>
+          <input type="checkbox" id="bannerPrivacy${setting.id}" ${(setting.forced ? 'disabled checked' : setting.default ? 'checked' : '')}>`;
+          switchLabel.classList.add("settingsSwitch");
+          switchLabel.setAttribute("for", `bannerPrivacy${setting.id}`);
+          switchLabel.children[0].children[0].textContent = setting.head;
+          switchLabel.children[0].children[1].textContent = setting.label;
+          if (setting.why || setting.how) {
+            switchLabel.children[0].children[2].children[0].children[0].children[0].textContent = "Why do you need this?";
+            switchLabel.children[0].children[2].children[0].children[0].children[1].textContent = setting.why || "No explanation provided.";
+            switchLabel.children[0].children[2].children[1].children[0].children[0].textContent = "How do you access this information?";
+            switchLabel.children[0].children[2].children[1].children[0].children[1].textContent = setting.how || "No explanation provided.";
+          }
+          $("settings").querySelector(".settings").appendChild(switchLabel);
+        }
+      });
+    }
+    else if (index === 3) {
+      const setMajors = {
+        level: null,
+        major: null,
+        double: null,
+        minors: []
+      };
+      setMajors.level = registeredMajors.level;
+      setMajors.major = registeredMajors.major;
+      setMajors.double = registeredMajors.double;
+      let allMajors = {
+        UG: [],
+        MX: [],
+        PD: [],
+        DM: [],
+        MN: []
+      };
+      if (window.suDesktop) {
+        allMajors = window.suDesktop.getAllMajors();
+      }
+      else {
+        const majorText = await fetch("scrapeResults/majorNames.csv", { cache: "no-store", method: "GET" });
+        const majorNames = await majorText.text()
+        majorNames.split("\n").filter(x => x.trim() !== "").forEach(x => {
+          const idx = x.indexOf(",");
+          const line = { k: x.substring(0, idx), n: x.substring(idx + 1).replaceAll("\"", "") };
+          if (line.k.endsWith("-MINOR") && !allMajors.MN.includes(line)) allMajors.MN.push(line);
+          else if (line.k.endsWith("-DM") && !allMajors.DM.includes(line)) allMajors.DM.push(line);
+          else if (line.k.startsWith("PHD") && !allMajors.PD.includes(line)) allMajors.PD.push(line);
+          else if (line.k.startsWith("M") && !allMajors.MX.includes(line)) allMajors.MX.push(line);
+          else if (line.k.startsWith("B") && !allMajors.UG.includes(line)) allMajors.UG.push(line);
+        });
+      }
+      // sort by name alphabetically
+      allMajors.UG.sort((a, b) => a.n > b.n);
+      allMajors.MX.sort((a, b) => a.n > b.n);
+      allMajors.PD.sort((a, b) => a.n > b.n);
+      allMajors.DM.sort((a, b) => a.n > b.n);
+      allMajors.MN.sort((a, b) => a.n > b.n);
+      const settingSave = document.createElement("div");
+      settingSave.classList.add("settingsSwitch");
+      settingSave.innerHTML = '<div><h3>Nothing to save yet</h3><p>Once you select your options, you can save them here.</p></div><button class="btn" disabled>Save</button>'
+      $("settings").querySelector(".settings").appendChild(settingSave)
+      const levelMenu = document.createElement("div");
+      levelMenu.innerHTML = '<h3>I am a(n)...</h3><div><button class="btn" data-level="UG">Undergraduate</button><button class="btn" data-level="MX">Masters</button><button class="btn" data-level="PD">Doctorate</button></div><h3>...student.</h3>'
+      levelMenu.classList.add("centeredbuttonmenu");
+      $("settings").querySelector(".settings").appendChild(levelMenu)
+      const majorMenu = document.createElement("div");
+      majorMenu.classList.add("centeredbuttonmenu");
+      $("settings").querySelector(".settings").appendChild(majorMenu)
+      majorMenu.style.display = "none";
+      majorMenu.innerHTML = '<h3>My primary major is...</h3><div></div>'
+      const doubleMenu = document.createElement("div");
+      doubleMenu.classList.add("centeredbuttonmenu");
+      $("settings").querySelector(".settings").appendChild(doubleMenu)
+      doubleMenu.style.display = "none";
+      doubleMenu.innerHTML = '<h3>My second major is...</h3><div><button class="btn active" data-double-major="none">Nothing</button></div>'
+      function checkForChanges() {
+        const bothAreSame = (setMajors.level === registeredMajors.level && setMajors.major === registeredMajors.major && setMajors.double === registeredMajors.double && setMajors.minors.length === registeredMajors.minors.length);
+        const invalidChoices = (setMajors.level && setMajors.major === null)
+        if (bothAreSame) {
+          settingSave.children[0].children[0].textContent = "Nothing to save yet";
+          settingSave.children[0].children[1].textContent = "Once you select your options, you can save them here.";
+          settingSave.children[1].classList.remove("active");
+          settingSave.children[1].disabled = true;
+        }
+        else if (invalidChoices) {
+          settingSave.children[0].children[0].textContent = "Select a major first";
+          settingSave.children[0].children[1].textContent = "You can save when you select a major for your level of study.";
+          settingSave.children[1].classList.remove("active");
+          settingSave.children[1].disabled = true;
+        }
+        else {
+          settingSave.children[0].children[0].textContent = "You have unsaved changes";
+          settingSave.children[0].children[1].textContent = "Click the save button to save your changes.";
+          settingSave.children[1].classList.add("active");
+          settingSave.children[1].disabled = false;
+        }
+      }
+      settingSave.children[1].addEventListener("click", async () => {
+        settingSave.children[0].children[0].textContent = "Saving...";
+        settingSave.children[0].children[1].textContent = "Please wait while your changes are being saved.";
+        settingSave.children[1].textContent = "Saving...";
+        settingSave.children[1].classList.remove("active");
+        settingSave.children[1].disabled = true;
+
+        const selectHTML = (() => {
+          const startYear = 1999;
+          const currentYear = parseInt(state.term.substring(0, 4));
+          let optionsHTML = '';
+          const yearSelect = document.createElement("select");
+          for (let year = startYear; year <= currentYear; year++) {
+            const option = document.createElement("option");
+            option.value = year;
+            option.textContent = year;
+            yearSelect.appendChild(option);
+          }
+          const termSelect = document.createElement("select");
+          const termOptions = [
+            { value: "01", text: "Fall" },
+            { value: "02", text: "Spring" },
+            { value: "03", text: "Summer" }
+          ];
+          for (const termOption of termOptions) {
+            const option = document.createElement("option");
+            option.value = termOption.value;
+            option.textContent = termOption.text;
+            termSelect.appendChild(option);
+          }
+          return termSelect.outerHTML + yearSelect.outerHTML;
+        })()
+        const dialog = createDialog("Admit term confirmation",
+          `<p>Select your admitted term for each major and minor.</p>
+          <div style="display: flex;gap: 5px;flex-wrap: wrap;justify-content: space-between;"><h3>Your entrance term</h3><div data-term="${setMajors.major}">${selectHTML}</div></div>
+          ${(setMajors.double && setMajors.double !== "none") ? `<div style="display: flex;gap: 5px;flex-wrap: wrap;justify-content: space-between;"><h3>Your double major declaration term</h3><div data-term="${setMajors.double}">${selectHTML}</div></div>` : ''}
+          ${(() => {
+            let html = '';
+            for (const minor of setMajors.minors) {
+              html += `<div style="display: flex;gap: 5px;flex-wrap: wrap;justify-content: space-between;"><h3>Your ${minor.substring(0, minor.indexOf("-"))} minor declaration term</h3><div data-term="${minor}">${selectHTML}</div></div>`;
+            }
+            return html;
+          })()}
+          <button class="btn active">Confirm & Save</button><button class="btn modalHide">Cancel</button>
+          `
+        );
+        let confirmed = false;
+        dialog.querySelectorAll("div[data-term]").forEach(div => {
+          let termCode = state.term;
+          if (registeredMajors.admits[div.getAttribute("data-term")]) {
+            termCode = registeredMajors.admits[div.getAttribute("data-term")];
+          }
+          const year = termCode.substring(0, 4);
+          const term = termCode.substring(4, 6);
+          const selects = div.querySelectorAll("select");
+          selects[1].value = year;
+          selects[0].value = term;
+        });
+        dialog.querySelector("button.active").addEventListener("click", () => {
+          confirmed = true;
+          dialog.querySelectorAll("div[data-term]").forEach(div => {
+            const selects = div.querySelectorAll("select");
+            const year = selects[1].value;
+            const term = selects[0].value;
+            const termCode = year + term;
+            registeredMajors.admits[div.getAttribute("data-term")] = termCode;
+          });
+          dialog.hide();
+        });
+        dialog.querySelector("button.modalHide").addEventListener("click", () => {
+          dialog.hide();
+        });
+        dialog.show();
+        dialog.onceOnClose(async () => {
+          dialog.remove();
+          if (confirmed) {
+            registeredMajors.level = setMajors.level;
+            registeredMajors.major = setMajors.major;
+            registeredMajors.double = setMajors.double;
+            registeredMajors.minors = [...setMajors.minors];
+            localStorage.setItem("registeredMajors", JSON.stringify(registeredMajors));
+            await loadMajorData();
+            renderCourseList();
+          }
+          settingSave.children[1].textContent = "Save";
+          checkForChanges();
+        });
+      });
+      for (const major of allMajors.DM) {
+        const majorButton = document.createElement("button");
+        majorButton.classList.add("btn");
+        majorButton.textContent = major.n;
+        majorButton.setAttribute("data-double-major", major.k);
+        doubleMenu.children[1].appendChild(majorButton);
+      }
+      const minorMenu = document.createElement("div");
+      minorMenu.classList.add("centeredbuttonmenu");
+      $("settings").querySelector(".settings").appendChild(minorMenu)
+      minorMenu.style.display = "none";
+      minorMenu.innerHTML = '<h3>My minors are...</h3><div></div>'
+      for (const major of allMajors.MN) {
+        const majorButton = document.createElement("button");
+        majorButton.classList.add("btn");
+        majorButton.textContent = major.n;
+        majorButton.setAttribute("data-minor", major.k);
+        minorMenu.children[1].appendChild(majorButton);
+      }
+      function showMajorFor(level) {
+        setMajors.level = level;
+        if (level === "UG") {
+          doubleMenu.style.display = "";
+          minorMenu.style.display = "";
+        } else {
+          doubleMenu.style.display = "none";
+          minorMenu.style.display = "none";
+        }
+        checkForChanges();
+        majorMenu.style.display = "";
+        majorMenu.children[1].innerHTML = '';
+        for (const major of allMajors[level]) {
+          const majorButton = document.createElement("button");
+          majorButton.classList.add("btn");
+          majorButton.textContent = major.n;
+          majorButton.setAttribute("data-major", major.k);
+          majorMenu.children[1].appendChild(majorButton);
+          majorButton.addEventListener("click", () => {
+            majorMenu.children[1].querySelectorAll("button").forEach(x => x.classList.remove("active"));
+            majorButton.classList.add("active");
+            setMajors.major = major.k;
+            checkForChanges();
+          });
+        }
+      }
+      levelMenu.children[1].querySelectorAll("button").forEach(x => x.addEventListener("click", () => {
+        levelMenu.children[1].querySelectorAll("button").forEach(x => x.classList.remove("active"));
+        x.classList.add("active");
+        const level = x.getAttribute("data-level");
+        showMajorFor(level);
+      }))
+      doubleMenu.children[1].querySelectorAll("button").forEach(x => x.addEventListener("click", () => {
+        doubleMenu.children[1].querySelectorAll("button").forEach(x => x.classList.remove("active"));
+        x.classList.add("active");
+        setMajors.double = x.getAttribute("data-double-major");
+        if (setMajors.double === "none") setMajors.double = null;
+        checkForChanges();
+      }))
+      minorMenu.children[1].querySelectorAll("button").forEach(x => x.addEventListener("click", () => {
+        x.classList.toggle("active");
+        if (x.classList.contains("active")) setMajors.minors.push(x.getAttribute("data-minor"));
+        else setMajors.minors = setMajors.minors.filter(y => y !== x.getAttribute("data-minor"));
+        checkForChanges();
+      }))
+      if (registeredMajors.level) {
+        levelMenu.querySelector("button[data-level='" + registeredMajors.level + "']").classList.add("active");
+        showMajorFor(registeredMajors.level);
+        if (registeredMajors.major) {
+          majorMenu.querySelector("button[data-major='" + registeredMajors.major + "']").classList.add("active");
+        }
+        if (registeredMajors.double) {
+          doubleMenu.querySelector("button[data-double-major='none']").classList.remove("active");
+          doubleMenu.querySelector("button[data-double-major='" + registeredMajors.double + "']").classList.add("active");
+        }
+        for (const minor of registeredMajors.minors) {
+          minorMenu.querySelector("button[data-minor='" + minor + "']").classList.add("active");
+          setMajors.minors.push(minor);
+        }
+      }
+    }
+  }
+  Array.from($("settings").querySelector(".sidebar").children).forEach((button, index) => {
+    button.addEventListener("click", event => {
+      $("settings").loadSetting(index);
+    });
+  });
+  $("settings").initialize = () => {
+    $("settings").loadSetting(window.suDesktop ? 0 : 2);
+  }
+
+  document.querySelectorAll(".modal").forEach(dialog => {
+    dialog.show = async () => {
+      dialog.style.display = "flex";
+      dialog.style.animation = "modalBG 0.2s cubic-bezier(0, 1, 1, 1) forwards";
+      dialog.children[0].style.animation = "modalAppear 0.2s cubic-bezier(0, 1, 1, 1) forwards";
+      if (dialog.initialize) {
+        dialog.initialize();
+      }
+    }
+    dialog.hide = () => {
+      dialog.style.animation = "modalBGDisappear 0.2s cubic-bezier(1, 0, 1, 1) forwards";
+      dialog.children[0].style.animation = "modalDisppear 0.2s cubic-bezier(1, 0, 1, 1) forwards";
+      setTimeout(() => {
+        dialog.style.display = "none";
+      }, 200);
+    }
+    dialog.addEventListener("click", event => {
+      if (event.target === dialog) {
+        dialog.hide();
+      }
+    });
+    dialog.querySelector(".close").addEventListener("click", () => {
+      dialog.hide();
+    });
+  });
+
+  settingsbutton.addEventListener("click", () => {
+    $("settings").show();
+  });
+
+  function createDialog(title, content) {
+    const dialog = document.createElement("dialog");
+    dialog.classList.add("modal");
+    dialog.innerHTML =
+      `<div style="height: max-content; width: max-content;">
+      <section class="modal-header">
+        <h2>${title}</h2>
+        <button class="btn close"></button>
+      </section>
+      <div style="grid-template-columns: auto;">
+        ${content}
+      </div>
+    </div>`;
+    dialog.show = async () => {
+      dialog.style.display = "flex";
+      dialog.style.animation = "modalBG 0.2s cubic-bezier(0, 1, 1, 1) forwards";
+      dialog.children[0].style.animation = "modalAppear 0.2s cubic-bezier(0, 1, 1, 1) forwards";
+      if (dialog.initialize) {
+        dialog.initialize();
+      }
+    }
+    dialog.hide = () => {
+      dialog.style.animation = "modalBGDisappear 0.2s cubic-bezier(1, 0, 1, 1) forwards";
+      dialog.children[0].style.animation = "modalDisppear 0.2s cubic-bezier(1, 0, 1, 1) forwards";
+      setTimeout(() => {
+        dialog.style.display = "none";
+      }, 200);
+    }
+    dialog.onceOnClose = async (callback) => {
+      await new Promise(async resolve => {
+        while (dialog.style.display !== "none") {
+          await new Promise(r => setTimeout(r, 100));
+        }
+        resolve();
+      });
+      callback();
+    }
+    dialog.addEventListener("click", event => {
+      if (event.target === dialog) {
+        dialog.hide();
+      }
+    });
+    dialog.querySelector(".close").addEventListener("click", () => {
+      dialog.hide();
+    });
+    document.body.appendChild(dialog);
+    return dialog;
+  }
 
   function sanitizeSlotName(value, fallback = "Untitled schedule") {
     const name = String(value || "").trim().replace(/\s+/g, " ");
@@ -101,10 +681,10 @@
     if (!Array.isArray(value.selected)) return null;
 
     return {
-      id:String(value.id || makeSlotId()),
-      name:sanitizeSlotName(value.name, `Schedule ${index + 1}`),
-      selected:value.selected,
-      savedAt:value.savedAt || ""
+      id: String(value.id || makeSlotId()),
+      name: sanitizeSlotName(value.name, `Schedule ${index + 1}`),
+      selected: value.selected,
+      savedAt: value.savedAt || ""
     };
   }
 
@@ -168,10 +748,10 @@
         const legacy = JSON.parse(localStorage.getItem(LEGACY_SAVE_KEY) || "[]");
         if (Array.isArray(legacy) && legacy.length) {
           migrated = [{
-            id:makeSlotId(),
-            name:"Imported schedule",
-            selected:legacy,
-            savedAt:new Date().toISOString()
+            id: makeSlotId(),
+            name: "Imported schedule",
+            selected: legacy,
+            savedAt: new Date().toISOString()
           }];
         }
       }
@@ -250,18 +830,18 @@
     const slots = readSaveSlots();
 
     if (!slots.length) {
-    saveSlotSelect.innerHTML =
-      `<option value="">No save slots</option>`;
+      saveSlotSelect.innerHTML =
+        `<option value="">No save slots</option>`;
 
-    saveSlotSelect.value = "";
+      saveSlotSelect.value = "";
 
-    renameSlotInput.value = "";
-    renameSlotInput.hidden = true;
-    renameSlotInput.disabled = true;
+      renameSlotInput.value = "";
+      renameSlotInput.hidden = true;
+      renameSlotInput.disabled = true;
 
-    updateSaveSlotButtons();
-    return;
-  }
+      updateSaveSlotButtons();
+      return;
+    }
 
     saveSlotSelect.innerHTML = slots.map(slot => {
       const status = savedSelectionCreditText(slot.selected);
@@ -291,40 +871,40 @@
     }
   }
   function updateSaveSlotButtons() {
-  const slots = readSaveSlots();
-  const slot = currentSlot(slots);
-  const hasSlot = Boolean(slot);
+    const slots = readSaveSlots();
+    const slot = currentSlot(slots);
+    const hasSlot = Boolean(slot);
 
-  saveSlotSelect.disabled = !slots.length;
-  renameSlotInput.disabled = !hasSlot;
-  renameSaveSlotBtn.disabled = !hasSlot;
-  deleteSaveBtn.disabled = !hasSlot;
+    saveSlotSelect.disabled = !slots.length;
+    renameSlotInput.disabled = !hasSlot;
+    renameSaveSlotBtn.disabled = !hasSlot;
+    deleteSaveBtn.disabled = !hasSlot;
 
-  addSaveSlotBtn.disabled = false;
-}
+    addSaveSlotBtn.disabled = false;
+  }
 
   function ensureActiveSlotForAutosave() {
     let slots = readSaveSlots();
     let slot = currentSlot(slots);
 
-    if (slot) return {slots, slot};
+    if (slot) return { slots, slot };
 
     slot = {
-      id:makeSlotId(),
-      name:`Schedule ${slots.length + 1}`,
-      selected:[],
-      savedAt:""
+      id: makeSlotId(),
+      name: `Schedule ${slots.length + 1}`,
+      selected: [],
+      savedAt: ""
     };
 
     slots.push(slot);
     writeSaveSlots(slots);
     refreshSaveSlotUI(slot.id);
 
-    return {slots, slot};
+    return { slots, slot };
   }
 
   function autosaveCurrentSelection() {
-    const {slots, slot} = ensureActiveSlotForAutosave();
+    const { slots, slot } = ensureActiveSlotForAutosave();
 
     slot.selected = [...state.selected];
     slot.savedAt = new Date().toISOString();
@@ -334,7 +914,7 @@
     setSaveStatus("Autosaved");
   }
 
-saveSlotSelect.addEventListener("change", event => {
+  saveSlotSelect.addEventListener("change", event => {
     event.preventDefault();
 
     const slot = currentSlot();
@@ -350,45 +930,45 @@ saveSlotSelect.addEventListener("change", event => {
   });
 
   addSaveSlotBtn.addEventListener("click", event => {
-  event.preventDefault();
-  event.stopPropagation();
+    event.preventDefault();
+    event.stopPropagation();
 
-  const slots = readSaveSlots();
+    const slots = readSaveSlots();
 
-  const defaultName =
-    `Schedule ${slots.length + 1}`;
+    const defaultName =
+      `Schedule ${slots.length + 1}`;
 
-  const entered = prompt(
-    "Name the new schedule:",
-    defaultName
-  );
+    const entered = prompt(
+      "Name the new schedule:",
+      defaultName
+    );
 
-  if (entered === null) return;
+    if (entered === null) return;
 
-  const name = sanitizeSlotName(
-    entered,
-    defaultName
-  );
+    const name = sanitizeSlotName(
+      entered,
+      defaultName
+    );
 
-  const slot = {
-    id: makeSlotId(),
-    name,
-    selected: [],
-    savedAt: ""
-  };
+    const slot = {
+      id: makeSlotId(),
+      name,
+      selected: [],
+      savedAt: ""
+    };
 
-  slots.push(slot);
-  writeSaveSlots(slots);
+    slots.push(slot);
+    writeSaveSlots(slots);
 
-  refreshSaveSlotUI(slot.id);
+    refreshSaveSlotUI(slot.id);
 
-  if (state.sections.length) {
-    state.selected.clear();
-    renderAll();
-  }
+    if (state.sections.length) {
+      state.selected.clear();
+      renderAll();
+    }
 
-  setSaveStatus("Slot created");
-});
+    setSaveStatus("Slot created");
+  });
 
   deleteSaveBtn.addEventListener("click", event => {
     // Explicitly block every default browser action.
@@ -441,6 +1021,20 @@ saveSlotSelect.addEventListener("change", event => {
   function loadCSVText(csvText, sourceLabel) {
     try {
       const rows = parseCSV(csvText);
+      const daterange = rows[0].daterange;
+      const currentyear = parseInt(daterange.split(",")[1].split("-")[0].trim());
+      if (daterange.startsWith("Aug") || daterange.startsWith("Sep") || daterange.startsWith("Oct")) {
+        state.term = String(currentyear) + "01";
+      }
+      else if (daterange.startsWith("Jan") || daterange.startsWith("Feb")) {
+        state.term = String(currentyear - 1) + "02";
+      }
+      else if (daterange.startsWith("Jun") || daterange.startsWith("Jul")) {
+        state.term = String(currentyear - 1) + "03";
+      }
+      else {
+        console.error("Could not determine the current semester from the CSV daterange. Check the CSV file format.");
+      }
       state.sections = groupRows(rows);
       state.courses = groupCourses(state.sections);
 
@@ -476,34 +1070,73 @@ saveSlotSelect.addEventListener("change", event => {
   }
 
   async function loadCSVFromGitHub() {
-    reloadCsvBtn.disabled = true;
-    csvSourceLabel.textContent = "Loading sabanci_courses.csv from GitHub…";
-    setCSVStatus("Fetching the latest version…", "loading");
+    if (window.suDesktop) {
+      document.querySelector("header").children[0].children[0].style.display = "none";
+      window.suDesktop.reloadTitlebar();
+      setCSVStatus("Fetching the latest version…", "loading");
+      try {
+        if (!window.suDesktop?.loadCourseCsv) {
+          throw new Error("Electron desktop bridge is unavailable.");
+        }
 
-    try {
-      const separator = CSV_URL.includes("?") ? "&" : "?";
-      const response = await fetch(
-        `${CSV_URL}${separator}cacheBust=${Date.now()}`,
-        {cache:"no-store"}
-      );
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        const result = await window.suDesktop.loadCourseCsv();
+        if (localStorage.getItem("registeredMajors")) {
+          const json = JSON.parse(localStorage.getItem("registeredMajors"));
+          registeredMajors.level = json.level;
+          registeredMajors.major = json.major;
+          registeredMajors.double = json.double;
+          registeredMajors.minors = json.minors;
+          registeredMajors.admits = json.admits || {};
+          await loadMajorData();
+        }
+        loadCSVText(result.text, result.source);
+      } catch (error) {
+        console.error(error);
+        console.log("GitHub CSV could not be downloaded");
+        setCSVStatus(
+          `Could not download the course CSV: ${error.message} Manual upload still works.`,
+          "error"
+        );
+        scheduleWrap.innerHTML =
+          `<div class="empty">Could not load sabanci_courses.csv from GitHub. Choose a local CSV to continue.</div>`;
+      } finally {
+        await window.suDesktop.loadFinished();
       }
+    }
+    else {
+      signinbutton.style.display = "none";
+      signinbutton.disabled = true;
+      const settingsmenu = document.querySelector("#settings").querySelector(".sidebar").children;
+      settingsmenu[0].style.display = "none";
+      settingsmenu[1].style.display = "none";
+      reloadCsvBtn.disabled = true;
+      csvSourceLabel.textContent = "Loading sabanci_courses.csv from GitHub…";
+      setCSVStatus("Fetching the latest version…", "loading");
+      try {
+        const separator = CSV_URL.includes("?") ? "&" : "?";
+        const response = await fetch(
+          `${CSV_URL}${separator}cacheBust=${Date.now()}`,
+          { cache: "no-store" }
+        );
 
-      const csvText = await response.text();
-      loadCSVText(csvText, "Using sabanci_courses.csv from GitHub");
-    } catch (error) {
-      console.error(error);
-      csvSourceLabel.textContent = "GitHub CSV was not found";
-      setCSVStatus(
-        "Place sabanci_courses.csv beside index.html, then press Reload GitHub CSV. Manual upload still works.",
-        "error"
-      );
-      scheduleWrap.innerHTML =
-        `<div class="empty">Could not load sabanci_courses.csv from the website repository.</div>`;
-    } finally {
-      reloadCsvBtn.disabled = false;
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+
+        const csvText = await response.text();
+        loadCSVText(csvText, "Using sabanci_courses.csv from GitHub");
+      } catch (error) {
+        console.error(error);
+        csvSourceLabel.textContent = "GitHub CSV was not found";
+        setCSVStatus(
+          "Place sabanci_courses.csv beside index.html, then press Reload GitHub CSV. Manual upload still works.",
+          "error"
+        );
+        scheduleWrap.innerHTML =
+          `<div class="empty">Could not load sabanci_courses.csv from the website repository.</div>`;
+      } finally {
+        reloadCsvBtn.disabled = false;
+      }
     }
   }
 
@@ -598,23 +1231,23 @@ saveSlotSelect.addEventListener("change", event => {
       .replace(/[^a-z0-9]/g, "");
 
     const aliases = {
-      crn:"crn",
-      subject:"subject",
-      course:"course",
-      coursenumber:"course",
-      section:"section",
-      title:"title",
-      credits:"credits",
-      meetingtype:"meetingtype",
-      type:"meetingtype",
-      time:"time",
-      days:"days",
-      location:"location",
-      where:"location",
-      daterange:"daterange",
-      scheduletype:"scheduletype",
-      instructors:"instructors",
-      instructor:"instructors"
+      crn: "crn",
+      subject: "subject",
+      course: "course",
+      coursenumber: "course",
+      section: "section",
+      title: "title",
+      credits: "credits",
+      meetingtype: "meetingtype",
+      type: "meetingtype",
+      time: "time",
+      days: "days",
+      location: "location",
+      where: "location",
+      daterange: "daterange",
+      scheduletype: "scheduletype",
+      instructors: "instructors",
+      instructor: "instructors"
     };
 
     return aliases[normalized] || normalized;
@@ -632,7 +1265,23 @@ saveSlotSelect.addEventListener("change", event => {
       const key = crn
         ? `CRN:${crn}`
         : `${subject}:${course}:${section}:${title}`;
-
+      const creditsObj = {
+        SU: row.credits,
+        ECTS: {
+          base: row.creditsects,
+          eng: row.engnrects,
+          bsc: row.basicects,
+          exception: null,
+        }
+      }
+      if (row.ectsexceptionadmitbefore.length > 0) {
+        creditsObj.ECTS.exception = {
+          admit: row.ectsexceptionadmitbefore,
+          base: row.ectsexception,
+          eng: row.ectsexceptionengnr,
+          bsc: row.ectsexceptionbasic
+        }
+      }
       if (!map.has(key)) {
         map.set(key, {
           key,
@@ -641,7 +1290,7 @@ saveSlotSelect.addEventListener("change", event => {
           section,
           crn,
           title,
-          credits: row.credits || "",
+          credits: creditsObj,
           instructors: new Set(),
           meetings: []
         });
@@ -659,13 +1308,13 @@ saveSlotSelect.addEventListener("change", event => {
     return [...map.values()]
       .map(group => ({
         ...group,
-        instructors:[...group.instructors]
+        instructors: [...group.instructors]
       }))
       .sort((first, second) =>
         `${first.subject} ${first.course} ${first.section}`.localeCompare(
           `${second.subject} ${second.course} ${second.section}`,
           undefined,
-          {numeric:true}
+          { numeric: true }
         )
       );
   }
@@ -717,10 +1366,10 @@ saveSlotSelect.addEventListener("change", event => {
       if (!map.has(key)) {
         map.set(key, {
           key,
-          subject:normalizedSubject || section.subject,
-          course:normalizedCourse || section.course,
-          title:"",
-          sections:[]
+          subject: normalizedSubject || section.subject,
+          course: normalizedCourse || section.course,
+          title: "",
+          sections: []
         });
       }
 
@@ -735,7 +1384,7 @@ saveSlotSelect.addEventListener("change", event => {
             String(first.section).localeCompare(
               String(second.section),
               undefined,
-              {numeric:true}
+              { numeric: true }
             )
           );
 
@@ -751,13 +1400,13 @@ saveSlotSelect.addEventListener("change", event => {
             return String(first.section).localeCompare(
               String(second.section),
               undefined,
-              {numeric:true}
+              { numeric: true }
             );
           });
 
         const preferredSection = mainSections[0] || auxiliarySections[0];
         const creditSource = [...mainSections, ...auxiliarySections]
-          .find(section => numericCredits(section.credits) !== null);
+          .find(section => numericCredits(section.credits.SU) !== null);
         const preferredTitle = mainSections
           .map(section => cleanCourseTitle(section.title))
           .find(Boolean) ||
@@ -766,24 +1415,33 @@ saveSlotSelect.addEventListener("change", event => {
             .find(Boolean) ||
           preferredSection?.title ||
           `${course.subject} ${course.course}`;
-
+        creditSource.credits.SU = parseInt(creditSource.credits.SU);
+        creditSource.credits.ECTS.base = parseInt(creditSource.credits.ECTS.base);
+        if (creditSource.credits.ECTS.eng) creditSource.credits.ECTS.eng = parseInt(creditSource.credits.ECTS.eng);
+        if (creditSource.credits.ECTS.bsc) creditSource.credits.ECTS.bsc = parseInt(creditSource.credits.ECTS.bsc);
+        if (creditSource.credits.ECTS.exception) {
+          creditSource.credits.ECTS.exception.admit = parseInt(creditSource.credits.ECTS.exception.admit);
+          creditSource.credits.ECTS.exception.base = parseInt(creditSource.credits.ECTS.exception.base);
+          if (creditSource.credits.ECTS.exception.eng) creditSource.credits.ECTS.exception.eng = parseInt(creditSource.credits.ECTS.exception.eng);
+          if (creditSource.credits.ECTS.exception.bsc) creditSource.credits.ECTS.exception.bsc = parseInt(creditSource.credits.ECTS.exception.bsc);
+        }
         return {
           ...course,
-          course:preferredSection
+          course: preferredSection
             ? canonicalCourseNumber(preferredSection)
             : course.course,
-          title:preferredTitle,
-          credits:creditSource?.credits || "",
+          title: preferredTitle,
+          credits: creditSource ? creditSource.credits : null,
           mainSections,
           auxiliarySections,
-          sections:[...mainSections, ...auxiliarySections]
+          sections: [...mainSections, ...auxiliarySections]
         };
       })
       .sort((first, second) =>
         `${first.subject} ${first.course}`.localeCompare(
           `${second.subject} ${second.course}`,
           undefined,
-          {numeric:true}
+          { numeric: true }
         )
       );
   }
@@ -791,17 +1449,18 @@ saveSlotSelect.addEventListener("change", event => {
   function parseMeeting(row) {
     const range = parseTimeRange(row.time || "");
     const days = parseDays(row.days || "");
+    const location = parseLocation(row.location || "");
 
     if (!range || !days.length) return null;
 
     return {
-      start:range[0],
-      end:range[1],
+      start: range[0],
+      end: range[1],
       days,
-      timeText:row.time || "",
-      location:row.location || "",
-      type:row.meetingtype || "",
-      instructor:row.instructors || ""
+      timeText: row.time || "",
+      location: location || "",
+      type: row.meetingtype || "",
+      instructor: row.instructors || ""
     };
   }
 
@@ -839,29 +1498,39 @@ saveSlotSelect.addEventListener("change", event => {
     return minutes[1] > minutes[0] ? minutes : null;
   }
 
+  function parseLocation(value) {
+    const text = String(value || "").trim();
+    if (text.startsWith("Fac. of Engin. and Nat. Sci.")) return text.replace("Fac. of Engin. and Nat. Sci.", "FENS");
+    else if (text.startsWith("Sabancı Business School")) return text.replace("Sabancı Business School", "FMAN");
+    else if (text.startsWith("Fac.of Arts and Social Sci.")) return text.replace("Fac.of Arts and Social Sci.", "FASS");
+    else if (text.startsWith("University Center")) return text.replace("University Center", "UC");
+    else if (text.startsWith("Art and Research Center")) return text.replace("Art and Research Center", "SUSAM");
+    else if (text.startsWith("TPHI Building CLAS")) return text.replace("TPHI Building CLAS", "TPHI CLASS"); //what is this?
+  }
+
   function parseDays(value) {
     let text = String(value).trim();
     if (!text || /tba|arranged/i.test(text)) return [];
 
     const words = {
-      monday:"M",
-      mon:"M",
-      pazartesi:"M",
-      tuesday:"T",
-      tue:"T",
-      sali:"T",
-      "salı":"T",
-      wednesday:"W",
-      wed:"W",
-      carsamba:"W",
-      "çarşamba":"W",
-      thursday:"R",
-      thu:"R",
-      persembe:"R",
-      "perşembe":"R",
-      friday:"F",
-      fri:"F",
-      cuma:"F"
+      monday: "M",
+      mon: "M",
+      pazartesi: "M",
+      tuesday: "T",
+      tue: "T",
+      sali: "T",
+      "salı": "T",
+      wednesday: "W",
+      wed: "W",
+      carsamba: "W",
+      "çarşamba": "W",
+      thursday: "R",
+      thu: "R",
+      persembe: "R",
+      "perşembe": "R",
+      friday: "F",
+      fri: "F",
+      cuma: "F"
     };
 
     const lower = text.toLowerCase();
@@ -972,7 +1641,7 @@ saveSlotSelect.addEventListener("change", event => {
 
       if (details) {
         details.open = true;
-        details.scrollIntoView({behavior:"smooth", block:"center"});
+        details.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     });
   }
@@ -996,24 +1665,24 @@ saveSlotSelect.addEventListener("change", event => {
 
     if (fittingCount > 0) {
       return {
-        kind:"ok",
+        kind: "ok",
         fittingCount,
-        total:sections.length
+        total: sections.length
       };
     }
 
     if (unknownCount > 0) {
       return {
-        kind:"unknown",
-        fittingCount:0,
-        total:sections.length
+        kind: "unknown",
+        fittingCount: 0,
+        total: sections.length
       };
     }
 
     return {
-      kind:"bad",
-      fittingCount:0,
-      total:sections.length
+      kind: "bad",
+      fittingCount: 0,
+      total: sections.length
     };
   }
 
@@ -1023,7 +1692,7 @@ saveSlotSelect.addEventListener("change", event => {
     const lectureResult = categoryFeasibility(course.mainSections);
     if (lectureResult) {
       categories.push({
-        label:"lecture",
+        label: "lecture",
         ...lectureResult
       });
     }
@@ -1048,7 +1717,7 @@ saveSlotSelect.addEventListener("change", event => {
       ["tutorial", tutorials]
     ].forEach(([label, sections]) => {
       const result = categoryFeasibility(sections);
-      if (result) categories.push({label, ...result});
+      if (result) categories.push({ label, ...result });
     });
 
     return categories;
@@ -1068,6 +1737,56 @@ saveSlotSelect.addEventListener("change", event => {
     if (hasUnknown && !hasBad) return "unknown";
     if (hasUnknown && hasGood) return "partial";
     return "nofit";
+  }
+
+  function renderCourseMajorRequirementSummary(course) {
+    if (registeredMajors.level === null) {
+      return "";
+    }
+    const majorReqs = (() => {
+      const currentReqs = {};
+      Object.keys(majorRequirements).forEach(major => {
+        if (Object.keys(majorRequirements[major].result).includes(course.key.replaceAll(":", " "))) {
+          currentReqs[major] = majorRequirements[major].result[course.key.replaceAll(":", " ")];
+        }
+      });
+      return currentReqs;
+    })();
+    if (!Object.keys(majorReqs).length) return "<div class='course-fit-summary'><span class='course-major-pill useless'>No progress upon completion</span></div>";
+    return '<div class="course-fit-summary">' + Object.keys(majorReqs).map((major) => {
+      let facultyAddition = "";
+      if (majorReqs[major].includes(":")) {
+        const faculty = (() => {
+          const text = esc(majorReqs[major].split(":")[1]);
+          if (text === "E") return "FENS";
+          else if (text === "M") return "FMAN";
+          else if (text === "A") return "FASS";
+          return text;
+        })();
+        facultyAddition = '<span class="course-major-pill faculty">' + faculty + ' Faculty Course</span>';
+        majorReqs[major] = majorReqs[major].split(":")[0];
+      }
+      let differentMajor = "";
+      if (major.endsWith("-MINOR")) {
+        differentMajor = major.replace("-MINOR", "") + ": ";
+      }
+      else if (major.endsWith("-DM")) {
+        differentMajor = major.replace("-DM", "").substring(2) + ": ";
+      }
+      else if (Object.keys(majorReqs).length > 1) {
+        differentMajor = major.substring(2) + ": ";
+        if (major === "BSMS") differentMajor = "IE: ";
+      }
+      return '<span class="course-major-pill ' + esc(majorReqs[major].substring(0, 1)) + '">' + differentMajor + esc(majorReqs[major].substring(1)) + '</span>' + facultyAddition;
+    }).join('') + '</div>';
+  }
+
+  function renderCourseCreditsSummary(course) {
+    let creditsText = `<div class="course-fit-summary"><span class="course-credits-pill">${course.credits.SU} credits</span><span class="course-credits-pill ects">${course.credits.ECTS.base} ECTS</span>`;
+    if (course.credits.ECTS.bsc && course.credits.ECTS.bsc > 0) {
+      creditsText += `<span class="course-credits-pill basic">${course.credits.ECTS.bsc} Basic</span>`;
+    }
+    return creditsText + '</div>';
   }
 
   function renderCourseFitSummary(course) {
@@ -1091,11 +1810,11 @@ saveSlotSelect.addEventListener("change", event => {
 
   function categoryDisplayName(category) {
     const labels = {
-      lecture:"Lecture sections",
-      discussion:"Discussion sections",
-      recitation:"Recitation sections",
-      lab:"Lab sections",
-      tutorial:"Tutorial sections"
+      lecture: "Lecture sections",
+      discussion: "Discussion sections",
+      recitation: "Recitation sections",
+      lab: "Lab sections",
+      tutorial: "Tutorial sections"
     };
 
     return labels[category] || "Sections";
@@ -1107,7 +1826,7 @@ saveSlotSelect.addEventListener("change", event => {
     return order
       .map(category => ({
         category,
-        sections:course.sections.filter(
+        sections: course.sections.filter(
           section => sectionCategory(section) === category
         )
       }))
@@ -1160,11 +1879,11 @@ saveSlotSelect.addEventListener("change", event => {
           : courseCredit === Number(credit));
 
       const searchValues = {
-        coursecode:[
+        coursecode: [
           `${course.subject || ""} ${course.course || ""}`,
           `${course.subject || ""}${course.course || ""}`
         ],
-        instructor:course.sections.flatMap(section => section.instructors || [])
+        instructor: course.sections.flatMap(section => section.instructors || [])
       };
 
       const searchable = (searchValues[searchField] || [])
@@ -1223,14 +1942,14 @@ saveSlotSelect.addEventListener("change", event => {
             <div class="course-name">${esc(course.title)}</div>
             <div>
               ${selectedCount
-                ? `<span class="badge selected">${selectedCount} selected</span>`
-                : ""}
+          ? `<span class="badge selected">${selectedCount} selected</span>`
+          : ""}
               
             </div>
           </div>
           <div class="course-summary-side">
-            <div class="course-credit">${esc(formatCredits(numericCredits(course.credits)))} credits</div>
-            <div class="section-count">${esc(countParts.join(" · ") || "No sections")}</div>
+            ${renderCourseMajorRequirementSummary(course)}
+            ${renderCourseCreditsSummary(course)}
             ${renderCourseFitSummary(course)}
             <div class="expand-label">Select sections</div>
           </div>
@@ -1247,15 +1966,15 @@ saveSlotSelect.addEventListener("change", event => {
               </div>
               <div class="${group.category === "lecture" ? "" : "auxiliary-options"}">
                 ${group.sections.map(section =>
-                  renderSectionOption(section, group.category !== "lecture")
-                ).join("")}
+            renderSectionOption(section, group.category !== "lecture")
+          ).join("")}
               </div>
             </div>
           `).join("")}
 
           ${!categoryGroups.length
-            ? `<div class="selected-summary-empty">No selectable sections found.</div>`
-            : ""}
+          ? `<div class="selected-summary-empty">No selectable sections found.</div>`
+          : ""}
         </div>
       </details>`;
     }).join("");
@@ -1295,23 +2014,22 @@ saveSlotSelect.addEventListener("change", event => {
 
   function renderSectionOption(section, compact = false) {
     const checked = state.selected.has(section.key);
-    const fit = evaluateSectionFit(section);
+    const issue = findIssue(section);
     const auxiliary = isLabOrRecitation(section);
     const meetings = section.meetings.length
       ? section.meetings.map(meeting =>
-          `${meeting.days.join("")} ${formatMinutes(meeting.start)}–${formatMinutes(meeting.end)}` +
-          `${meeting.location ? " · " + meeting.location : ""}` +
-          `${meeting.type ? " · " + meeting.type : ""}`
-        ).join("<br>")
-      : "Time not announced";
+        `${meeting.days.map(d => d === "M" ? "Monday" : d === "T" ? "Tuesday" : d === "W" ? "Wednesday" : d === "R" ? "Thursday" : d === "F" ? "Friday" : d === "S" ? "Saturday" : d).join("")} · ${formatMinutes(meeting.start)}–${formatMinutes(meeting.end)}` +
+        `${meeting.location ? " · " + meeting.location : ""}`
+      ).join("<br>")
+      : section.bypass ? "No lectures will be conducted" : "Time not announced";
 
     let optionClass = "section-option" + (compact ? " compact" : "");
     if (checked) optionClass += " selected-section";
-    if (fit.kind === "bad") optionClass += " conflicting-section";
+    if (issue && issue.kind === "bad") optionClass += " conflicting-section";
 
     const fitLabel = checked
-      ? (fit.kind === "bad" ? "Selected · conflict" : "Selected")
-      : fit.label;
+      ? (issue && issue.kind === "bad" ? "Selected · " + issue.label : "Selected")
+      : issue ? issue.label : "";
 
     return `<label class="${optionClass}">
       <input
@@ -1325,21 +2043,28 @@ saveSlotSelect.addEventListener("change", event => {
             <span class="section-title">Section ${esc(section.section || "?")}</span>
             ${auxiliary ? `<span class="badge aux">${esc(auxiliaryLabel(section))}</span>` : ""}
           </span>
-          <span class="fit-status ${fit.kind}">${esc(fitLabel)}</span>
+          <span class="fit-status ${issue ? issue.kind : "ok"}">${esc(fitLabel)}</span>
         </span>
 
         <span class="section-meta">
           ${meetings}
-          ${section.instructors.length ? `<br>${esc(section.instructors.join(", "))}` : ""}
+          ${section.instructors.length ? `<br>${esc(section.instructors.map(s => s.replaceAll(" (P)", "").trim()).join(", "))}` : ""}
         </span>
 
-        ${fit.detail
-          ? `<div class="fit-detail ${fit.kind}">${esc(fit.detail)}</div>`
-          : ""}
+        ${issue && issue.detail
+        ? `<div class="fit-detail ${issue.kind}">${esc(issue.detail)}</div>`
+        : ""}
       </span>
     </label>`;
   }
-
+  function selectedCRNs() {
+    return [...new Set(
+      state.sections
+        .filter(section => state.selected.has(section.key))
+        .map(section => String(section.crn || "").trim())
+        .filter(crn => /^\d+$/.test(crn))
+    )];
+  }
   function auxiliaryLabel(section) {
     const kind = auxiliaryKind(section);
     if (kind === "lab") return "Lab";
@@ -1351,9 +2076,9 @@ saveSlotSelect.addEventListener("change", event => {
   function evaluateSectionFit(section) {
     if (!section.meetings.length) {
       return {
-        kind:"unknown",
-        label:"Fit unknown",
-        detail:"No meeting time is available."
+        kind: "unknown",
+        label: "Fit unknown",
+        detail: "No meeting time is available."
       };
     }
 
@@ -1373,24 +2098,24 @@ saveSlotSelect.addEventListener("change", event => {
         .join(", ");
 
       return {
-        kind:"bad",
-        label:"Does not fit",
-        detail:`Conflicts with ${names}.`
+        kind: "bad",
+        label: "Time Conflict",
+        detail: `Conflicts with ${names}.`
       };
     }
 
     if (outsideGrid) {
       return {
-        kind:"unknown",
-        label:"Outside grid",
-        detail:"Part of this section is outside 08:40–19:30."
+        kind: "unknown",
+        label: "Outside grid",
+        detail: "Part of this section is outside 08:40–19:30."
       };
     }
 
     return {
-      kind:"ok",
-      label:"Fits",
-      detail:"No conflict with the currently selected program."
+      kind: "ok",
+      label: "Fits",
+      detail: "No conflict with the currently selected program."
     };
   }
 
@@ -1425,11 +2150,11 @@ saveSlotSelect.addEventListener("change", event => {
 
       if (!uniqueCourses.has(courseKey)) {
         uniqueCourses.set(courseKey, {
-          subject:section.subject,
-          course:section.course,
-          title:section.title,
-          credits:numericCredits(section.credits),
-          sections:new Set()
+          subject: section.subject,
+          course: section.course,
+          title: section.title,
+          credits: numericCredits(section.credits),
+          sections: new Set()
         });
       }
 
@@ -1445,7 +2170,7 @@ saveSlotSelect.addEventListener("change", event => {
       `${first.subject} ${first.course}`.localeCompare(
         `${second.subject} ${second.course}`,
         undefined,
-        {numeric:true}
+        { numeric: true }
       )
     );
 
@@ -1472,7 +2197,7 @@ saveSlotSelect.addEventListener("change", event => {
     selectedSummaryList.innerHTML =
       courses.map(course => {
         const sections = [...course.sections].sort((first, second) =>
-          first.localeCompare(second, undefined, {numeric:true})
+          first.localeCompare(second, undefined, { numeric: true })
         );
 
         const courseKey = `${course.subject}:${course.course}`;
@@ -1482,8 +2207,8 @@ saveSlotSelect.addEventListener("change", event => {
             <div class="selected-summary-code">${esc(course.subject)} ${esc(course.course)}</div>
             <div class="selected-summary-name">${esc(course.title)}</div>
             ${sections.length
-              ? `<div class="selected-summary-note">Section${sections.length > 1 ? "s" : ""}: ${esc(sections.join(", "))}</div>`
-              : ""}
+            ? `<div class="selected-summary-note">Section${sections.length > 1 ? "s" : ""}: ${esc(sections.join(", "))}</div>`
+            : ""}
           </div>
           <div class="selected-summary-actions">
             <div class="selected-summary-credit">${esc(formatCredits(course.credits))} credits</div>
@@ -1499,8 +2224,8 @@ saveSlotSelect.addEventListener("change", event => {
       }).join("") +
       (excludedCount
         ? `<div class="selected-summary-note" style="padding:8px 0">` +
-          `${excludedCount} selected discussion/lab/recitation/tutorial section(s) excluded from the course count and credit total.` +
-          `</div>`
+        `${excludedCount} selected discussion/lab/recitation/tutorial section(s) excluded from the course count and credit total.` +
+        `</div>`
         : "");
 
     selectedSummaryList.querySelectorAll("[data-remove-course]").forEach(button => {
@@ -1510,6 +2235,26 @@ saveSlotSelect.addEventListener("change", event => {
         clearCourseSelection(button.dataset.removeCourse);
       });
     });
+  }
+
+  function resizeSchedule() {
+    // const schedule = scheduleWrap.querySelector(".schedule");
+    // if (!schedule) return;
+    // const height = schedule.parentElement.getBoundingClientRect().height - 42;
+    // const times = Array.from(schedule.querySelector(".time-col").children);
+    // const heightPerSlot = times.length ? (height / times.length) : 64;
+    // schedule.style.setProperty("--slot-height", `${heightPerSlot}px`);
+  }
+  window.addEventListener("resize", resizeSchedule);
+
+  function createWarning(text, courseKey = null) {
+    const warning = document.createElement("div");
+    warning.textContent = text;
+    conflictNote.classList.add("conflict-note");
+    warning.addEventListener("click", () => {
+      if (courseKey) openCourseInList(courseKey);
+    });
+    conflictNote.appendChild(warning);
   }
 
   function renderSchedule() {
@@ -1524,14 +2269,17 @@ saveSlotSelect.addEventListener("change", event => {
       conflictNote.className = "conflict-note";
       return;
     }
-
+    conflictNote.innerHTML = '';
+    conflictNote.className = "conflict-note";
     if (conflicts.sectionKeys.size) {
-      conflictNote.className = "conflict-note show";
-      conflictNote.textContent =
-        `${conflicts.sectionKeys.size} selected section(s) are involved in a time conflict. ` +
-        `Conflicting blocks are outlined in red.`;
-    } else {
-      conflictNote.className = "conflict-note";
+      createWarning(`${conflicts.sectionKeys.size} selected section(s) are involved in a time conflict. ` +
+        `Conflicting blocks are outlined in red.`);
+    }
+
+    const otherIssues = findIssues(chosen);
+    if (otherIssues.length) {
+      console.log(otherIssues);
+      otherIssues.map(x => [x.section.subject + " " + x.section.course + "-" + x.section.section + ": " + x.header, x.key]).forEach(x => createWarning(x[0], x[1]));
     }
 
     const gridHeight = minutesToPixels(END_MIN - START_MIN);
@@ -1539,13 +2287,13 @@ saveSlotSelect.addEventListener("change", event => {
     let html = `<div class="schedule">
       <div class="time-head">Time</div>
       ${DAYS.map(day => `<div class="day-head">${day.name}</div>`).join("")}
-      <div class="time-col" style="height:${gridHeight}px">
+      <div class="time-col">
         ${timeLabels()}
-        <div class="end-time-label">${formatMinutes(END_MIN)}</div>
+        <div class="time-label">${formatMinutes(END_MIN)}</div>
       </div>`;
 
     DAYS.forEach(day => {
-      html += `<div class="day-col" style="height:${gridHeight}px">`;
+      html += `<div class="day-col">`;
 
       chosen.forEach(section => {
         section.meetings.forEach((meeting, meetingIndex) => {
@@ -1556,11 +2304,8 @@ saveSlotSelect.addEventListener("change", event => {
 
           if (visibleEnd <= START_MIN || visibleStart >= END_MIN) return;
 
-          const top = minutesToPixels(visibleStart - START_MIN);
-          const height = Math.max(
-            24,
-            minutesToPixels(visibleEnd - visibleStart)
-          );
+          const top = minutesToSlots(visibleStart - START_MIN);
+          const height = minutesToSlots(visibleEnd - visibleStart);
           const eventId = `${section.key}|${day.code}|${meetingIndex}`;
           const conflictClass = conflicts.eventIds.has(eventId)
             ? " conflict"
@@ -1572,15 +2317,15 @@ saveSlotSelect.addEventListener("change", event => {
           html += `<div
             class="event${conflictClass}"
             data-course-key="${esc(parentCourseKey)}"
+            data-section-key="${esc(section.key)}"
             tabindex="0"
             role="button"
-            style="top:${top}px;height:${height}px;background:${colorFor(`${section.subject}:${section.course}`)}"
+            style="--row:${top};--duration:${height};background:${colorFor(`${section.subject}:${section.course}`)}"
             title="${esc(`${section.subject} ${section.course}-${section.section} · ${formatMinutes(meeting.start)}–${formatMinutes(meeting.end)} · Click to open course`)}"
           >
             <strong>${esc(section.subject)} ${esc(section.course)}-${esc(section.section)}</strong>
-            ${esc(formatMinutes(meeting.start))}–${esc(formatMinutes(meeting.end))}
-            ${meeting.location ? `<br>${esc(meeting.location)}` : ""}
-            ${meeting.type ? `<br>${esc(meeting.type)}` : ""}
+            ${meeting.location ? `${esc(meeting.location)}` : ""}
+            <br>${esc(formatMinutes(meeting.start))}–${esc(formatMinutes(meeting.end))}
           </div>`;
         });
       });
@@ -1589,7 +2334,7 @@ saveSlotSelect.addEventListener("change", event => {
     });
 
     html += `</div>`;
-    scheduleWrap.innerHTML = html;
+    scheduleWrap.innerHTML = '<div>' + html + '</div>';
 
     scheduleWrap.querySelectorAll(".event[data-course-key]").forEach(eventBlock => {
       const openMatchingCourse = () => {
@@ -1604,8 +2349,80 @@ saveSlotSelect.addEventListener("change", event => {
         }
       });
     });
+    resizeSchedule();
   }
+  function findIssue(section, notimeconflicts) {
+    const parentCourse = courseForSection(section);
+    // Check for sections that are only for bypassed students (exempt from the course)
+    if (section.subject === "MATH" && section.course === "101" && section.section === "X") section.bypass = true;
+    if (section.subject === "IF" && section.course === "100" && section.section === "X") section.bypass = true;
+    if (section.bypass) {
+      return {
+        key: parentCourse.key,
+        kind: "bad",
+        label: "Unavailable",
+        detail: "This section is only for students who passed the exam to be exempt from this course.",
+        header: "The section you selected is only available for students who are exempt from this course and registration for that section will be done by Foundations Development Directorate."
+      }
+    }
 
+    // Courses that are restricted to the same section for main and aux sections
+    const samesection = ["SPS 101", "SPS 102", "SPS 303", "ECON 201"];
+    if (samesection.includes(section.subject + " " + section.course.substring(0, 3))) {
+      const selected = selectedCRNs()
+      if (parentCourse.mainSections.map(x => x.crn).includes(section.crn)) {
+        // This is the main section, check if the user has selected any aux
+        const chosenAux = parentCourse.auxiliarySections.find(x => selected.includes(x.crn));
+        if (chosenAux) {
+          if (!chosenAux.section.startsWith(section.section)) {
+            const lastLetter = chosenAux.course.substring(chosenAux.course.length - 1);
+            return {
+              key: parentCourse.key,
+              kind: "bad",
+              label: "Section Restricted",
+              detail: "Section not available when" + (lastLetter === "L" ? " lab" : lastLetter === "R" ? " recitation" : lastLetter === "D" ? " discussion" : "") + " section " + chosenAux.section + " is selected.",
+              header: (lastLetter === "L" ? "Lab" : lastLetter === "R" ? "Recitation" : lastLetter === "D" ? "Discussion" : "Corequisite") + " section " + chosenAux.section + " is not compatible with this section."
+            }
+          }
+        }
+      }
+      else {
+        // This is not the main section, check if the user has selected any mains
+        const chosenMain = parentCourse.mainSections.find(x => selected.includes(x.crn));
+        if (chosenMain) {
+          if (!section.section.startsWith(chosenMain.section)) {
+            return {
+              key: parentCourse.key,
+              kind: "bad",
+              label: "Section Restricted",
+              detail: "Section not available when lecture section " + chosenMain.section + " is selected.",
+              header: "Lecture section " + chosenMain.section + " is not compatible with this section."
+            }
+          }
+        }
+      }
+    }
+
+    // Check for time conflicts
+    if (notimeconflicts) return null;
+    const fit = evaluateSectionFit(section);
+    if (fit.kind === "bad" || fit.kind === "unknown") {
+      return {
+        kind: fit.kind,
+        label: fit.label,
+        detail: fit.detail
+      }
+    }
+    return null;
+  }
+  function findIssues(sections) {
+    const issues = [];
+    sections.forEach(section => {
+      const issue = findIssue(section, true);
+      if (issue) issues.push({ section: section, ...issue });
+    })
+    return issues;
+  }
   function findConflicts(sections) {
     const eventIds = new Set();
     const sectionKeys = new Set();
@@ -1619,7 +2436,7 @@ saveSlotSelect.addEventListener("change", event => {
             events.push({
               section,
               meeting,
-              id:`${section.key}|${day.code}|${meetingIndex}`
+              id: `${section.key}|${day.code}|${meetingIndex}`
             });
           }
         });
@@ -1648,7 +2465,7 @@ saveSlotSelect.addEventListener("change", event => {
       }
     });
 
-    return {eventIds, sectionKeys};
+    return { eventIds, sectionKeys };
   }
 
   function timeLabels() {
@@ -1659,7 +2476,7 @@ saveSlotSelect.addEventListener("change", event => {
       const next = Math.min(current + 60, END_MIN);
       const height = minutesToPixels(next - current);
 
-      html += `<div class="time-label" style="height:${height}px">${formatMinutes(current)}</div>`;
+      html += `<div class="time-label">${formatMinutes(current)}</div>`;
       current = next;
     }
 
@@ -1667,7 +2484,10 @@ saveSlotSelect.addEventListener("change", event => {
   }
 
   function minutesToPixels(minutes) {
-    return (minutes / 60) * SLOT_HEIGHT;
+    return Math.ceil(minutes / 60) * SLOT_HEIGHT;
+  }
+  function minutesToSlots(minutes) {
+    return Math.ceil(minutes / 60);
   }
 
   function formatMinutes(minutes) {
@@ -1688,80 +2508,133 @@ saveSlotSelect.addEventListener("change", event => {
 
   function esc(value) {
     return String(value ?? "").replace(/[&<>"']/g, character => ({
-      "&":"&amp;",
-      "<":"&lt;",
-      ">":"&gt;",
-      '"':"&quot;",
-      "'":"&#39;"
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
     })[character]);
   }
   function commitInlineRename() {
-  const slots = readSaveSlots();
-  const slot = currentSlot(slots);
+    const slots = readSaveSlots();
+    const slot = currentSlot(slots);
 
-  if (!slot) {
-    renameSlotInput.hidden = true;
-    return;
-  }
-
-  const newName = sanitizeSlotName(
-    renameSlotInput.value,
-    slot.name
-  );
-
-  slot.name = newName;
-
-  writeSaveSlots(slots);
-
-  refreshSaveSlotUI(slot.id);
-
-  setSaveStatus("Renamed");
-}
-renameSaveSlotBtn.addEventListener(
-  "click",
-  event => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    const slot = currentSlot();
-
-    if (!slot) return;
-
-    renameSlotInput.value = slot.name;
-    renameSlotInput.hidden = false;
-    renameSlotInput.disabled = false;
-
-    renameSlotInput.focus();
-    renameSlotInput.select();
-  }
-);
-renameSlotInput.addEventListener(
-  "keydown",
-  event => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-
-      commitInlineRename();
-
+    if (!slot) {
+      renameSlotInput.hidden = true;
       return;
     }
 
-    if (event.key === "Escape") {
+    const newName = sanitizeSlotName(
+      renameSlotInput.value,
+      slot.name
+    );
+
+    slot.name = newName;
+
+    writeSaveSlots(slots);
+
+    refreshSaveSlotUI(slot.id);
+
+    setSaveStatus("Renamed");
+  }
+  renameSaveSlotBtn.addEventListener(
+    "click",
+    event => {
       event.preventDefault();
       event.stopPropagation();
 
-      renameSlotInput.hidden = true;
+      const slot = currentSlot();
+
+      if (!slot) return;
+
+      renameSlotInput.value = slot.name;
+      renameSlotInput.hidden = false;
+      renameSlotInput.disabled = false;
+
+      renameSlotInput.focus();
+      renameSlotInput.select();
     }
-  }
-);
-renameSlotInput.addEventListener(
-  "blur",
-  () => {
-    if (!renameSlotInput.hidden) {
-      commitInlineRename();
+  );
+  renameSlotInput.addEventListener(
+    "keydown",
+    event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+
+        commitInlineRename();
+
+        return;
+      }
+
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+
+        renameSlotInput.hidden = true;
+      }
     }
-  }
-);
+  );
+  renameSlotInput.addEventListener(
+    "blur",
+    () => {
+      if (!renameSlotInput.hidden) {
+        commitInlineRename();
+      }
+    }
+  );
+  window.suDesktop?.onMessageFromMain("session-attempts", (data) => {
+    console.log(Object.keys(data.attempts).length);
+    const attemptsDiv = document.querySelector("#attemptsdiv");
+    if (attemptsDiv) {
+      const container = attemptsDiv.querySelector("#attemptscontainer");
+      attemptsDiv.style.display = "block";
+      if (container) {
+        const elements = container.querySelectorAll("div");
+        for (const el of elements) {
+          if (!data.attempts[el.className.split("-")[1]] && !el.classList.contains("disappearing")) {
+            el.classList.add("disappearing");
+            el.style.animation = "attemptdisappear 0.3s cubic-bezier(1, 0, 1, 1) forwards";
+            setTimeout(() => {
+              container.removeChild(el);
+            }, 300);
+          }
+        }
+        for (const attempt in data.attempts) {
+          const status = data.attempts[attempt].status;
+          let symbol = status == "pending" ? "⛶" : status == "accepted" ? "✔" : status == "busy" ? "⛝" : "?";
+          let attemptDiv = container.querySelector(`.attempt-${attempt}`);
+          if (!attemptDiv) {
+            attemptDiv = document.createElement("div");
+            attemptDiv.classList.add(`attempt-${attempt}`);
+            container.appendChild(attemptDiv);
+            attemptDiv.innerText = attempt;
+            if (attempt > 99) attemptDiv.style.fontSize = "12px";
+            if (status != "pending") {
+              attemptDiv.style.animation = "attemptappear 0.3s cubic-bezier(0, 1, 1, 1) forwards";
+            }
+          }
+          else if (status != "pending") {
+            attemptDiv.style.animation = "none";
+          }
+          attemptDiv.style.backgroundColor = status == "pending" ? "var(--brand)" : status == "accepted" ? "#00a000" : status == "busy" ? "#ff8100" : status == "error" ? "red" : "gray";
+        }
+      }
+    }
+  });
+  window.suDesktop?.onMessageFromMain("login-details", (data) => {
+    console.log(data);
+    if (data.signedin && data.status === "active") {
+      usermenubutton.querySelector("span").textContent = data.user.name;
+      usermenubutton.querySelector("div").style.backgroundImage = `url(${data.user.image})`;
+      registeredSchedule = data.user.schedule;
+      usermenubutton.style.display = "flex";
+      signinbutton.style.display = "none";
+    }
+    else {
+      signinbutton.style.display = "block";
+      usermenubutton.style.display = "none";
+    }
+  });
   loadCSVFromGitHub();
 })();
