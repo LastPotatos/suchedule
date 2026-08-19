@@ -2173,7 +2173,7 @@
         { numeric: true }
       )
     );
-
+    console.log(courses);
     const knownTotal = courses.reduce(
       (sum, course) => sum + (course.credits.SU ?? 0),
       0
