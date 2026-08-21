@@ -175,6 +175,11 @@
 
   async function checkForNewVersion() {
     try {
+      if (window.suDesktop) {
+        // Electron app version is managed by the main process, not the web files.
+        return;
+      }
+
       const response = await fetch(
         `version.json?check=${Date.now()}`,
         {cache:"no-store"}
