@@ -3,18 +3,23 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' https://suis.sabanciuniv.edu data: 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+<title>BannerBender</title>
+<link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="fonts.css" />
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
 <meta http-equiv="Pragma" content="no-cache" />
 <meta http-equiv="Expires" content="0" />
-<meta name="suchedule-version" content="2026.08.10.6" />
-<title>SU Course Schedule Builder</title>
-<link rel="stylesheet" href="styles.css?v=20260810-6" />
+<meta id="version" name="suchedule-version" content="2026.08.19.5" />
 </head>
-<body>
+<body class="invisible">
 <header>
-  <div>
-    <h1>SU Course Schedule Builder</h1>
-    <p>Course data loads automatically from GitHub.</p>
+  <div class="row">
+    <div>
+      <h1>BannerBender</h1>
+      <p>Integrated course planning tool</p>
+    </div>
+    <button id="settingsbutton" class="btn">Settings</button>
   </div>
   <div class="row">
     <div class="save-tools">
@@ -25,6 +30,13 @@
       <button class="btn" id="renameSaveSlotBtn" type="button" disabled>Rename</button>
       <button class="btn danger" id="deleteSaveBtn" type="button" disabled>Delete</button>
     </div>
+    <div class="banner-tools">
+      <div id="attemptsdiv" style="display:none;">
+        <div><p>Session attempts:</p><div id="attemptscontainer"></div></div>
+      </div>
+      <button id="signinbutton" class="btn banner">Sign in</button>
+      <button id="usermenubutton" class="btn usermenu"><span></span><span>▾</span><div></div></button>
+    </div>
   </div>
 </header>
 
@@ -33,21 +45,22 @@
     <div class="panel-head"><strong>Courses</strong></div>
     <div class="panel-body">
       <input id="fileInput" type="file" accept=".csv,text/csv" hidden />
-      <div class="drop" id="dropZone">
+      <div class="drop" id="dropZone" style="display:none">
         <strong id="csvSourceLabel">Loading sabanci_courses.csv from GitHub…</strong>
         <span class="small">Click here or drop a file to use a different CSV.</span>
         <div class="csv-status loading" id="csvStatus">Connecting to the course-data file…</div>
       </div>
-      <div class="row" style="margin-top:8px">
+      <div class="row" style="margin-top:8px;display:none;">
         <button class="btn" id="reloadCsvBtn" type="button">Reload GitHub CSV</button>
       </div>
 
-      <div id="controls" style="display:none;margin-top:12px">
+      <div id="controls" style="display:none;">
         <input type="search" id="search" placeholder="Search course code, e.g. CS 204..." />
         <div class="filter-row">
           <select id="searchFieldFilter" class="btn">
             <option value="coursecode">Search by course code</option>
             <option value="instructor">Search by instructor</option>
+            <option value="crn">Search by CRN</option>
           </select>
           <select id="creditFilter" class="btn"></select>
           <select id="fitFilter" class="btn">
@@ -65,7 +78,7 @@
     </div>
   </section>
 
-  <section class="panel">
+  <section class="panel" style="display: grid;grid-template-rows: max-content max-content auto;">
     <div class="panel-head row" style="justify-content:space-between">
       <strong>Weekly schedule</strong>
       <span class="small">Monday–Friday · 08:40–19:30</span>
@@ -84,7 +97,6 @@
   </section>
 </main>
 
-
 <dialog id="updateDialog" class="update-dialog">
   <div class="update-dialog-body">
     <h2>New version available</h2>
@@ -98,13 +110,31 @@
     </div>
   </div>
 </dialog>
+<dialog id="settings" class="modal">
+  <div>
+    <section class="modal-header">
+      <h2>Settings</h2>
+      <button class="btn close"></button>
+    </section>
+    <div>
+      <section class="sidebar">
+        <button class="settingssidebar"><div></div><span>Banner Privacy</span></button>
+        <button class="settingssidebar"><div></div><span>Network</span></button>
+        <button class="settingssidebar"><div></div><span>Save Data</span></button>
+        <button class="settingssidebar"><div></div><span>Major Settings</span></button>
+        <button class="settingssidebar"><div></div><span>About</span></button>
+      </section>
+      <section class="settings">
 
-
+      </section>
+    </div>
+  </div>
+</dialog>
 <script>
 (() => {
   "use strict";
 
-  const PAGE_VERSION = "2026.08.10.6";
+  const PAGE_VERSION = document.getElementById("version").getAttribute("content");
   const UPDATE_ATTEMPT_KEY = "sucheduleUpdateAttemptedVersion";
   const UPDATE_LATER_KEY = "sucheduleUpdateLaterVersion";
 
@@ -145,6 +175,11 @@
 
   async function checkForNewVersion() {
     try {
+      if (window.suDesktop) {
+        // Electron app version is managed by the main process, not the web files.
+        return;
+      }
+
       const response = await fetch(
         `version.json?check=${Date.now()}`,
         {cache:"no-store"}
@@ -206,7 +241,6 @@
   window.addEventListener("DOMContentLoaded", checkForNewVersion);
 })();
 </script>
-
-<script src="script.js?v=20260810-6"></script>
+<script src="script.js"></script>
 </body>
 </html>
