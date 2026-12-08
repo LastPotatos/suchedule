@@ -1274,7 +1274,7 @@
           exception: null,
         }
       }
-      if (row.ectsexceptionadmitbefore.length > 0) {
+      if (row.ectsexceptionadmitbefore?.length > 0) {
         creditsObj.ECTS.exception = {
           admit: row.ectsexceptionadmitbefore,
           base: row.ectsexception,
@@ -1430,7 +1430,7 @@
           preferredSection?.title ||
           `${course.subject} ${course.course}`;
         creditSource.credits.SU = parseInt(creditSource.credits.SU);
-        creditSource.credits.ECTS.base = parseInt(creditSource.credits.ECTS.base);
+        creditSource.credits.ECTS.base = numericCredits(creditSource.credits.ECTS.base);
         if (creditSource.credits.ECTS.eng) creditSource.credits.ECTS.eng = parseInt(creditSource.credits.ECTS.eng);
         if (creditSource.credits.ECTS.bsc) creditSource.credits.ECTS.bsc = parseInt(creditSource.credits.ECTS.bsc);
         if (creditSource.credits.ECTS.exception) {
