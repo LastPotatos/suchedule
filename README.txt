@@ -10,3 +10,5 @@ Changes:
 - When version.json matches PAGE_VERSION, the temporary suppression state is cleared.
 
 For a real release, version.json and PAGE_VERSION should normally match after deployment.
+
+- rolled back to when the scraper didnt absuolutely got everything to hot reload the website to the new term
